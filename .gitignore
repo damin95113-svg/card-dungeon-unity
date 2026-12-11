@@ -1,0 +1,43 @@
+# Unity generated
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+*.csproj
+*.sln
+*.slnx
+*.suo
+*.user
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.apk
+*.aab
+*.unitypackage
+.vs/
+.idea/
+crashlytics-buildid.txt
+
+# Local work files (backups, screenshots, mockups, handoff notes, scratch scripts)
+/_*/
+/shots/
+*.log
+/HANDOFF.md
+/CODEX-HANDOFF-*.md
+/.port-work.cjs
+
+# Embedded toon shader: keep runtime/editor, drop large docs & samples (Unity ignores ~ folders)
+/Packages/com.unity.toonshader/Documentation~/
+/Packages/com.unity.toonshader/Samples~/
+
+# Secrets, just in case
+.env
+.env.*
+*.pem
+*.key

@@ -1,0 +1,123 @@
+# Seamless floor-tile masks (R=base A/B mix, G=gold line, B=suit motif) + tinted preview sheet.
+import sys, os, numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+OUT = sys.argv[1]
+S, SS = 512, 4          # tile px, supersample
+H = S * SS
+N = 2                   # diamonds per tile along each diagonal axis
+
+y, x = np.mgrid[0:H, 0:H].astype(np.float32)
+x = (x + .5) / H; y = (y + .5) / H
+p, q = (x + y) * N, (x - y) * N            # diamond lattice coords
+ip, iq = np.floor(p), np.floor(q)
+fp, fq = p - ip, q - iq
+par = ((ip + iq) % 2).astype(np.float32)   # 1 = light diamond
+edge = np.minimum(np.minimum(fp, 1 - fp), np.minimum(fq, 1 - fq)) / N / np.sqrt(2)  # tile-units dist to diamond edge
+r = np.maximum(np.abs(fp - .5), np.abs(fq - .5))                                   # 0 centre .. .5 edge
+
+def down(a):  # box filter; exact for periodic images
+    return a.reshape(S, SS, S, SS).mean(axis=(1, 3))
+
+def line(d, w): return (d < w).astype(np.float32)
+
+def suits_mask():
+    m = Image.new('L', (H, H), 0); d = ImageDraw.Draw(m)
+    sz = H / N * .15
+    def spade(cx, cy):
+        d.polygon([(cx, cy - sz * 1.1), (cx - sz, cy + sz * .1), (cx + sz, cy + sz * .1)], 255)
+        for s in (-1, 1): d.ellipse([cx + s * sz * .5 - sz * .52, cy - sz * .05, cx + s * sz * .5 + sz * .52, cy + sz * .95], 255)
+        d.polygon([(cx, cy + sz * .3), (cx - sz * .4, cy + sz * 1.25), (cx + sz * .4, cy + sz * 1.25)], 255)
+    def heart(cx, cy):
+        for s in (-1, 1): d.ellipse([cx + s * sz * .48 - sz * .55, cy - sz * .85, cx + s * sz * .48 + sz * .55, cy + sz * .25], 255)
+        d.polygon([(cx - sz * 1.0, cy - sz * .2), (cx + sz * 1.0, cy - sz * .2), (cx, cy + sz * 1.1)], 255)
+    def club(cx, cy):
+        rr = sz * .47
+        for ox, oy in ((0, -.5), (-.52, .15), (.52, .15)): d.ellipse([cx + ox * sz - rr, cy + oy * sz - rr, cx + ox * sz + rr, cy + oy * sz + rr], 255)
+        d.polygon([(cx, cy), (cx - sz * .4, cy + sz * 1.2), (cx + sz * .4, cy + sz * 1.2)], 255)
+    def diamond(cx, cy):
+        d.polygon([(cx, cy - sz * 1.15), (cx + sz * .8, cy), (cx, cy + sz * 1.15), (cx - sz * .8, cy)], 255)
+    draw = [spade, club, heart, diamond]
+    for i in range(-2 * N, 2 * N + 1):
+        for j in range(-2 * N, 2 * N + 1):
+            cx, cy = (i + j + 1) / (2 * N), (i - j) / (2 * N)        # centre of cell (ip=i, iq=j)
+            light = (i + j) % 2
+            kind = draw[light * 2 + (i % 2)]                          # dark-on-light: spade/club, light-on-dark: heart/diamond
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    X, Y = (cx + ox) * H, (cy + oy) * H
+                    if -sz * 2 < X < H + sz * 2 and -sz * 2 < Y < H + sz * 2: kind(X, Y)
+    return np.asarray(m, np.float32) / 255
+
+Z = np.zeros((H, H), np.float32)
+pats = {}
+# 1 harlequin: two-tone diamonds, thin dark seam
+pats['harlequin'] = (par * (1 - .5 * line(edge, .004)), Z, Z)
+# 2 argyle: diamonds + gold edge lines + dashed centre lines + card suits
+dash = ((np.floor(np.where(np.abs(fp - .5) < np.abs(fq - .5), fp, fq) * 5) % 2) == 0)
+cen = np.minimum(np.abs(fp - .5), np.abs(fq - .5)) / N / np.sqrt(2)
+sm = suits_mask()
+pats['argyle'] = (par, np.maximum(line(edge, .006), .7 * line(cen, .0025) * dash * (sm < .01)), sm)
+# 3 checker: axis-aligned squares, 4x4 per tile
+pats['checker'] = (((np.floor(x * 4) + np.floor(y * 4)) % 2).astype(np.float32), Z, Z)
+# 4 inset: dark diamonds / light diamonds with dark inner frame + stepped ring, gold edge lines
+step = ((np.floor(np.where(np.abs(fp - .5) > np.abs(fq - .5), fq, fp) * 14) % 2) == 0)
+ring = ((r > .33) & (r < .37)) | ((r >= .37) & (r < .40) & step)
+pats['inset'] = (par * np.where(ring, .12, 1), line(edge, .005), Z)
+
+os.makedirs(OUT, exist_ok=True)
+masks = {}
+for k, ch in pats.items():
+    a = np.stack([down(c) for c in ch], -1)
+    masks[k] = a
+    Image.fromarray((a * 255 + .5).astype(np.uint8), 'RGB').save(f'{OUT}/FloorTile_{k}_mask.png', optimize=True)
+    # seam self-check: wrap-around neighbours differ no more than interior neighbours
+    jump = max(np.abs(a[0] - a[-1]).mean(), np.abs(a[:, 0] - a[:, -1]).mean())
+    inner = max(np.abs(np.diff(a, axis=0)).mean(axis=(1, 2)).max(), np.abs(np.diff(a, axis=1)).mean(axis=(0, 2)).max())
+    assert jump <= inner + 1e-3, (k, jump, inner)   # wrap edge is no worse than the sharpest interior row
+
+# ---------- tint (same maths as FloorTile.shader) ----------
+ROOMS = [('1F 로비', '#1f6b43', '#ffffff10'), ('2F 블랙잭', '#1d5578', '#ffffff12'), ('3F 금고', '#3a3f46', '#e8c15a22'),
+         ('4F 하이롤러', '#6e1a26', '#e8c15a1c'), ('5F 펜트하우스', '#1a1a1e', '#e8c15a30'),
+         ('보물방', '#5a4512', '#ffe08a38'), ('상점', '#14503a', '#7fffc022'), ('도박방', '#6a2a0a', '#ffb34738'),
+         ('다이스', '#123a5c', '#7fd1ff22'), ('엘리트', '#3a1f5c', '#b57cff38'), ('보스', '#5a1016', '#ff6b7428'),
+         ('룰렛', '#5c1040', '#ff7ac838'), ('파칭코', '#2a0a3a', '#ff3fa045'), ('휠 룰렛', '#4a3a0a', '#ffd16638'), ('빙고', '#0e3a44', '#4dd8ff26')]
+DARK = .45   # _Dark: colour B = felt * DARK
+
+def hx(h): return np.array([int(h[i:i + 2], 16) for i in (1, 3, 5)], np.float32) / 255
+def tint(m, felt, ln):
+    A = hx(felt); B = A * DARK; L = hx(ln)
+    R, G, Bm = m[..., :1], m[..., 1:2], m[..., 2:3]
+    base = B + (A - B) * R
+    inv = A + (B - A) * R
+    c = base + (inv - base) * Bm
+    c = c + (L - c) * G * .85
+    return (np.clip(c, 0, 1) * 255).astype(np.uint8)
+
+try: font = ImageFont.truetype('C:/Windows/Fonts/malgunbd.ttf', 22)
+except OSError: font = ImageFont.load_default()
+C, PAD, LAB = 200, 10, 150
+keys = list(masks)
+sheet = Image.new('RGB', (LAB + len(keys) * (C + PAD) + PAD, 46 + len(ROOMS) * (C + PAD)), (14, 11, 9))
+d = ImageDraw.Draw(sheet)
+for j, k in enumerate(keys): d.text((LAB + PAD + j * (C + PAD), 12), k, (232, 193, 90), font=font)
+for i, (n, felt, ln) in enumerate(ROOMS):
+    yy = 46 + i * (C + PAD)
+    d.text((10, yy + C // 2 - 12), n, (243, 227, 195), font=font)
+    for j, k in enumerate(keys):
+        t = Image.fromarray(tint(masks[k], felt, ln)).resize((C // 2, C // 2), Image.LANCZOS)
+        cell = Image.new('RGB', (C, C))
+        for a in (0, 1):
+            for b in (0, 1): cell.paste(t, (a * C // 2, b * C // 2))   # 2x2 repeat shows seams if any
+        sheet.paste(cell, (LAB + PAD + j * (C + PAD), yy))
+sheet.save(f'{OUT}/FloorTiles_preview_sheet.png', optimize=True)
+
+# close-up: 3x3 repeat of each pattern in the 4F high-roller colours
+big = Image.new('RGB', (len(keys) * 3 * 160 + (len(keys) - 1) * 16, 3 * 160), (14, 11, 9))
+for j, k in enumerate(keys):
+    felt, ln = (ROOMS[3][1], ROOMS[3][2]) if j % 2 == 0 else (ROOMS[9][1], ROOMS[9][2])
+    t = Image.fromarray(tint(masks[k], felt, ln)).resize((160, 160), Image.LANCZOS)
+    for a in range(3):
+        for b in range(3): big.paste(t, (j * (480 + 16) + a * 160, b * 160))
+big.save(f'{OUT}/FloorTiles_preview_seamless.png', optimize=True)
+print('ok', list(masks))
